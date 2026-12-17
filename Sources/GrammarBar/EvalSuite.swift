@@ -15,6 +15,11 @@ struct GrammarEvalCase: Identifiable, Sendable {
 }
 
 enum GrammarEvalSuite {
+    static var quickCases: [GrammarEvalCase] {
+        let ids = ["agreement-1", "article-1", "tense-1", "spelling-1", "punctuation-1", "word-choice-1", "clean-2", "preserve-url", "preserve-code", "markdown-1", "multiline", "emoji"]
+        return ids.compactMap { id in cases.first { $0.id == id } }
+    }
+
     static let cases: [GrammarEvalCase] = [
         .init("agreement-1", "Agreement", "She don't like coffee.", "She doesn't like coffee."),
         .init("agreement-2", "Agreement", "The list of items are on the desk.", "The list of items is on the desk."),
@@ -85,11 +90,11 @@ enum GrammarScorer {
         guard error == nil else {
             return .init(id: test.id, category: test.category, input: test.input, expected: test.references[0], output: output, score: 0, exact: false, preservationPassed: false, latency: latency, error: error)
         }
-        let cleaned = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = output
         let normalizedOutput = normalized(cleaned)
         let exact = test.references.contains { normalized($0) == normalizedOutput }
         let similarityScore = test.references.map { similarity(normalizedOutput, normalized($0)) }.max() ?? 0
-        let preservation = preservesProtectedContent(from: test.input, in: cleaned) && preservesStructure(from: test.input, in: cleaned)
+        let preservation = CorrectionSafety.preserves(test.input, in: cleaned)
         let clean = !containsArtifact(cleaned)
         let normalizedInput = normalized(test.input)
         let expectedAlreadyClean = test.references.contains { normalized($0) == normalizedInput }
@@ -97,13 +102,14 @@ enum GrammarScorer {
         let outputDistance = test.references.map { editDistance(normalizedOutput, normalized($0)) }.min() ?? 0
         let correctionProgress = baselineDistance == 0 ? (exact ? 1.0 : 0.0) : max(0, min(1, 1 - Double(outputDistance) / Double(baselineDistance)))
         var total = exact ? 100 : correctionProgress * 60 + similarityScore * 20 + (preservation ? 10 : 0) + (clean ? 10 : 0)
+        if !preservation { total = min(total, 40) }
         if expectedAlreadyClean && !exact { total = min(total, 40) }
         if cleaned.isEmpty || !clean { total = 0 }
         return .init(id: test.id, category: test.category, input: test.input, expected: test.references[0], output: cleaned, score: total, exact: exact, preservationPassed: preservation, latency: latency, error: nil)
     }
 
     private static func normalized(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).lowercased()
+        value
     }
 
     private static func similarity(_ lhs: String, _ rhs: String) -> Double {
@@ -123,21 +129,6 @@ enum GrammarScorer {
             previous = current
         }
         return previous[b.count]
-    }
-
-    private static func preservesProtectedContent(from input: String, in output: String) -> Bool {
-        let pattern = #"https?://[^\s]+|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|`[^`]+`|\b\d[\d,.]*\b|\b[A-Za-z0-9_-]+:\d+(?:\.\d+)*[A-Za-z0-9._-]*\b"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return true }
-        let range = NSRange(input.startIndex..., in: input)
-        return regex.matches(in: input, range: range).compactMap { Range($0.range, in: input).map { String(input[$0]) } }.allSatisfy { output.contains($0) }
-    }
-
-    private static func preservesStructure(from input: String, in output: String) -> Bool {
-        let inputBreaks = input.filter { $0 == "\n" }.count
-        let outputBreaks = output.filter { $0 == "\n" }.count
-        if inputBreaks >= 2 && outputBreaks < inputBreaks { return false }
-        for marker in ["`", "**"] where input.contains(marker) && !output.contains(marker) { return false }
-        return true
     }
 
     private static func containsArtifact(_ value: String) -> Bool {

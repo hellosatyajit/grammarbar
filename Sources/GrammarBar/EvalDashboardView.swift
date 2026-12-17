@@ -8,6 +8,10 @@ struct EvalDashboardView: View {
         _model = StateObject(wrappedValue: EvalDashboardModel(settings: settings))
     }
 
+    init(model: EvalDashboardModel) {
+        self._model = StateObject(wrappedValue: model)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -18,18 +22,20 @@ struct EvalDashboardView: View {
             }
         }
         .frame(width: 920, height: 680)
-        .tint(.primary)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .tint(Color.black)
         .preferredColorScheme(.light)
     }
 
     private var header: some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Grammar model evals").font(.title2.bold())
-                Text("Accuracy, preservation, latency, and cost on \(GrammarEvalSuite.cases.count) tests")
+                Text("Grammar regression checks").font(.title2.bold())
+                Text("Regression score, preservation, latency, and cost on \(GrammarEvalSuite.cases.count) tests")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Import benchmark…") { model.importBenchmark() }.disabled(model.isRunning)
             Picker("Suite", selection: $fullSuite) {
                 Text("Quick · 12").tag(false)
                 Text("Full · \(GrammarEvalSuite.cases.count)").tag(true)
@@ -38,7 +44,7 @@ struct EvalDashboardView: View {
                 Button("Cancel") { model.cancel() }
             } else {
                 Button("Run evals") { model.run(fullSuite: fullSuite) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.bordered)
                     .disabled(model.selectedIDs.isEmpty)
             }
         }.padding(20)
@@ -85,17 +91,44 @@ struct EvalDashboardView: View {
                 Text("Running case \(model.completedCases) of \(model.totalCases)…")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if model.results.isEmpty && !model.isRunning {
-                ContentUnavailableView("No results yet", systemImage: "chart.bar.xaxis", description: Text("Select two or more models, then run the quick or full suite."))
+            if model.results.isEmpty && model.benchmarkReports.isEmpty && !model.isRunning {
+                ContentUnavailableView("No results yet", systemImage: "chart.bar.xaxis", description: Text("Run regression checks or import an external benchmark report."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
+                        ForEach(model.benchmarkReports) { report in benchmarkCard(report) }
                         ForEach(model.results) { result in resultCard(result) }
                     }.padding(.vertical, 2)
                 }
             }
         }.padding(16)
+    }
+
+    private func benchmarkCard(_ report: BenchmarkReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(report.dataset) · \(report.split)").font(.headline)
+            Text("\(report.model) · \(report.caseCount) sentences").font(.caption)
+            HStack(spacing: 18) {
+                metric("ERRANT F₀.₅", String(format: "%.2f", report.f05 * 100))
+                metric("Precision", String(format: "%.1f%%", report.precision * 100))
+                metric("Recall", String(format: "%.1f%%", report.recall * 100))
+                metric("Clean preserved", report.unchangedRate.map { String(format: "%.1f%%", $0 * 100) } ?? "N/A")
+            }
+            HStack(spacing: 18) {
+                metric("p50 / p95", String(format: "%.2f / %.2fs", report.p50Latency, report.p95Latency))
+                metric("Failures", String(format: "%.1f%%", report.failureRate * 100))
+                metric("API $ / 1k", report.costPerThousand.map { String(format: "$%.4f", $0) } ?? "Unknown")
+            }
+            Text("\(report.run.promptVersion) · Thinking \(report.run.thinking ? "on" : "off") · Data \(report.run.datasetSHA256.prefix(8))")
+                .font(.caption2).foregroundStyle(.secondary)
+            DisclosureGroup("Error categories") {
+                Text(report.categoryOutput).font(.system(.caption2, design: .monospaced)).textSelection(.enabled)
+            }.font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func resultCard(_ result: EvalModelResult) -> some View {
@@ -112,8 +145,9 @@ struct EvalDashboardView: View {
             HStack(spacing: 18) {
                 metric("Exact", String(format: "%.0f%%", result.exactRate * 100))
                 metric("Protected", String(format: "%.0f%%", result.preservationRate * 100))
-                metric("Latency", String(format: "%.2fs", result.averageLatency))
-                metric("Eval cost", result.model.provider == .openRouter ? String(format: "$%.4f", result.estimatedCost) : "$0 local")
+                metric("p50 / p95", String(format: "%.2f / %.2fs", result.p50Latency, result.p95Latency))
+                metric("API $ / 1k", result.costPerThousand.map { String(format: "$%.4f", $0) } ?? "Unknown")
+                metric("Failures", String(format: "%.0f%%", result.failureRate * 100))
             }
             let badges = model.badges(for: result)
             if !badges.isEmpty {

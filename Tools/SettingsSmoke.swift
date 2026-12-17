@@ -17,6 +17,12 @@ enum SettingsSmoke {
         window.orderFront(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settings.provider = .ollama }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { settings.model = "qwen3:0.6b" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            settings.ollamaThinking = true
+            precondition(AppSettings().ollamaThinking)
+            settings.ollamaThinking = false
+            precondition(!AppSettings().ollamaThinking)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { application.terminate(nil) }
         application.run()
     }

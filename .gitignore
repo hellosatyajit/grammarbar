@@ -2,3 +2,7 @@
 dist/
 .DS_Store
 *.xcuserstate
+.venv-benchmarks/
+benchmark-data/
+benchmark-results/
+__pycache__/

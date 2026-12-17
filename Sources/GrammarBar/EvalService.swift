@@ -1,4 +1,6 @@
 import Foundation
+import AppKit
+import UniformTypeIdentifiers
 import Combine
 
 struct EvalModel: Identifiable, Hashable, Sendable {
@@ -22,7 +24,7 @@ struct EvalModelResult: Identifiable, Sendable {
     let cases: [EvalCaseScore]
     let inputTokens: Int
     let outputTokens: Int
-    let estimatedCost: Double
+    let estimatedCost: Double?
 
     var id: String { model.id }
     var score: Double { cases.isEmpty ? 0 : cases.map(\.score).reduce(0, +) / Double(cases.count) }
@@ -30,7 +32,14 @@ struct EvalModelResult: Identifiable, Sendable {
     var preservationRate: Double { cases.isEmpty ? 0 : Double(cases.filter(\.preservationPassed).count) / Double(cases.count) }
     var averageLatency: TimeInterval { cases.isEmpty ? 0 : cases.map(\.latency).reduce(0, +) / Double(cases.count) }
     var failedCases: [EvalCaseScore] { cases.filter { $0.score < 85 } }
-    var valueScore: Double { score / (1 + estimatedCost * 1_000) }
+    var p50Latency: TimeInterval { percentile(0.5) }
+    var p95Latency: TimeInterval { percentile(0.95) }
+    var failureRate: Double { cases.isEmpty ? 0 : Double(cases.filter { $0.error != nil }.count) / Double(cases.count) }
+    var costPerThousand: Double? { cases.isEmpty ? nil : estimatedCost.map { $0 / Double(cases.count) * 1_000 } }
+    private func percentile(_ fraction: Double) -> TimeInterval {
+        let values = cases.map(\.latency).sorted()
+        return values.isEmpty ? 0 : values[max(0, Int(ceil(Double(values.count) * fraction)) - 1)]
+    }
 }
 
 struct ModelCatalogService {
@@ -99,6 +108,7 @@ final class EvalDashboardModel: ObservableObject {
     @Published var browserProvider: ProviderKind
     @Published var availableModels: [EvalModel] = []
     @Published var selectedIDs: Set<String> = []
+    @Published var benchmarkReports: [BenchmarkReport] = []
     @Published var results: [EvalModelResult] = []
     @Published var search = ""
     @Published var isLoadingModels = false
@@ -129,6 +139,25 @@ final class EvalDashboardModel: ObservableObject {
 
     var selectedModels: [EvalModel] { availableModels.filter { selectedIDs.contains($0.id) } }
 
+    func importBenchmark() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= 10_000_000 else { throw GrammarError.badResponse("Report exceeds 10 MB.") }
+            try loadBenchmark(Data(contentsOf: url))
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func loadBenchmark(_ data: Data) throws {
+        let report = try BenchmarkReport.load(data)
+        benchmarkReports.removeAll { $0.id == report.id }
+        benchmarkReports.append(report)
+        errorMessage = nil
+    }
+
     func refreshModels() {
         isLoadingModels = true
         errorMessage = nil
@@ -151,14 +180,16 @@ final class EvalDashboardModel: ObservableObject {
     func run(fullSuite: Bool) {
         let candidates = selectedModels
         guard !candidates.isEmpty, !isRunning else { return }
-        let tests = fullSuite ? GrammarEvalSuite.cases : Array(GrammarEvalSuite.cases.prefix(12))
+        let tests = fullSuite ? GrammarEvalSuite.cases : GrammarEvalSuite.quickCases
         isRunning = true
         results = []
         completedCases = 0
         totalCases = candidates.count * tests.count
         errorMessage = nil
+        let configurations = candidates.map { configuration(for: $0) }
         runTask = Task {
-            for candidate in candidates {
+            defer { isRunning = false; runTask = nil }
+            for (candidate, config) in zip(candidates, configurations) {
                 if Task.isCancelled { break }
                 var caseScores: [EvalCaseScore] = []
                 var inputTokens = 0
@@ -167,38 +198,42 @@ final class EvalDashboardModel: ObservableObject {
                     if Task.isCancelled { break }
                     let start = Date()
                     do {
-                        let completion = try await client.complete(test.input, using: configuration(for: candidate))
+                        let completion = try await client.complete(test.input, using: config)
                         let latency = Date().timeIntervalSince(start)
                         inputTokens += completion.inputTokens
                         outputTokens += completion.outputTokens
                         caseScores.append(GrammarScorer.score(test: test, output: completion.text, latency: latency))
                     } catch {
+                        if Task.isCancelled { break }
                         caseScores.append(GrammarScorer.score(test: test, output: "", latency: Date().timeIntervalSince(start), error: error.localizedDescription))
                     }
                     completedCases += 1
                 }
-                let cost = Double(inputTokens) * (candidate.promptPricePerToken ?? 0) + Double(outputTokens) * (candidate.completionPricePerToken ?? 0)
+                guard !Task.isCancelled else { break }
+                let cost: Double?
+                if let prompt = candidate.promptPricePerToken, let completion = candidate.completionPricePerToken,
+                   candidate.provider != .openRouter || !caseScores.contains(where: { $0.error != nil }) {
+                    cost = Double(inputTokens) * prompt + Double(outputTokens) * completion
+                } else { cost = nil }
                 results.append(.init(model: candidate, cases: caseScores, inputTokens: inputTokens, outputTokens: outputTokens, estimatedCost: cost))
                 results.sort { $0.score > $1.score }
             }
-            isRunning = false
         }
     }
 
-    func cancel() { runTask?.cancel(); isRunning = false }
+    func cancel() { runTask?.cancel() }
 
     func badges(for result: EvalModelResult) -> [String] {
         guard !results.isEmpty else { return [] }
         var values: [String] = []
-        if result.id == results.max(by: { $0.score < $1.score })?.id { values.append("Best accuracy") }
+        if result.id == results.max(by: { $0.score < $1.score })?.id { values.append("Best regression score") }
         if result.id == results.min(by: { $0.averageLatency < $1.averageLatency })?.id { values.append("Fastest") }
-        if result.id == results.min(by: { $0.estimatedCost < $1.estimatedCost })?.id { values.append("Cheapest") }
-        if result.id == results.max(by: { $0.valueScore < $1.valueScore })?.id { values.append("Best value") }
+        if result.id == results.filter({ $0.costPerThousand != nil }).min(by: { $0.costPerThousand! < $1.costPerThousand! })?.id { values.append("Lowest known API cost") }
         return values
     }
 
     private func configuration(for model: EvalModel) -> GrammarConfiguration {
         .init(provider: model.provider, model: model.model, apiKey: settings.apiKey,
-              ollamaURL: settings.ollamaURL, lmStudioURL: settings.lmStudioURL)
+              ollamaURL: settings.ollamaURL, lmStudioURL: settings.lmStudioURL, thinking: settings.ollamaThinking)
     }
 }

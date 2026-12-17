@@ -12,6 +12,8 @@ final class AppController: ObservableObject {
     private var settingsWindowController: NSWindowController?
     private var evalWindowController: NSWindowController?
     @Published private(set) var isWorking = false
+    @Published private(set) var lastCorrection: String?
+    private var correctionTask: Task<Void, Never>?
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -26,21 +28,32 @@ final class AppController: ObservableObject {
     func fixGrammar() {
         guard !isWorking else { return }
         let config = GrammarConfiguration(provider: settings.provider, model: settings.model,
-            apiKey: settings.apiKey, ollamaURL: settings.ollamaURL, lmStudioURL: settings.lmStudioURL)
+            apiKey: settings.apiKey, ollamaURL: settings.ollamaURL, lmStudioURL: settings.lmStudioURL, thinking: settings.ollamaThinking)
         isWorking = true
         hud.show(.working)
-        Task {
+        correctionTask = Task {
+            defer { isWorking = false; correctionTask = nil }
             do {
                 // Let a menu close and the previous editor regain focus before reading it.
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                try await Task.sleep(nanoseconds: 120_000_000)
                 let snapshot = try await TextBridge.capture()
                 let corrected = try await client.correct(snapshot.text, using: config)
+                try Task.checkCancellation()
+                lastCorrection = corrected
                 try await TextBridge.replace(snapshot, with: corrected)
                 hud.show(.success)
                 hud.hide(after: 1.2)
-            } catch { show(error) }
-            isWorking = false
+            } catch is CancellationError { hud.hide() }
+            catch { if Task.isCancelled { hud.hide() } else { show(error) } }
         }
+    }
+
+    func cancelCorrection() { correctionTask?.cancel() }
+
+    func copyLastCorrection() {
+        guard let lastCorrection else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lastCorrection, forType: .string)
     }
 
     func requestAccessibility() { _ = TextBridge.requestAccessibility() }

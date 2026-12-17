@@ -48,6 +48,7 @@ final class AppSettings: ObservableObject {
     @Published var lmStudioURL: String { didSet { save() } }
     @Published var shortcut: Shortcut { didSet { save() } }
     @Published var onboardingComplete: Bool { didSet { save() } }
+    @Published var ollamaThinking: Bool { didSet { save() } }
     @Published var apiKey: String { didSet { Keychain.save(apiKey, account: "openrouter") } }
 
     private let defaults = UserDefaults.standard
@@ -64,6 +65,7 @@ final class AppSettings: ObservableObject {
         } else {
             shortcut = .defaultShortcut
         }
+        ollamaThinking = defaults.bool(forKey: "ollamaThinking")
         apiKey = Keychain.load(account: "openrouter") ?? ""
         loading = false
     }
@@ -79,6 +81,7 @@ final class AppSettings: ObservableObject {
 
     private func save() {
         guard !loading else { return }
+        defaults.set(ollamaThinking, forKey: "ollamaThinking")
         defaults.set(provider.rawValue, forKey: "provider")
         defaults.set(model, forKey: "model")
         defaults.set(ollamaURL, forKey: "ollamaURL")

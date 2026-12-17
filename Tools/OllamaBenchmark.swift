@@ -5,7 +5,7 @@ enum OllamaBenchmark {
     static func main() async {
         let model = CommandLine.arguments.dropFirst().first ?? "qwen3:0.6b"
         let count = Int(CommandLine.arguments.dropFirst(2).first ?? "12") ?? 12
-        let tests = Array(GrammarEvalSuite.cases.prefix(min(count, GrammarEvalSuite.cases.count)))
+        let tests = count == 12 ? GrammarEvalSuite.quickCases : Array(GrammarEvalSuite.cases.prefix(min(max(0, count), GrammarEvalSuite.cases.count)))
         let configuration = GrammarConfiguration(provider: .ollama, model: model, apiKey: "",
                                                   ollamaURL: "http://127.0.0.1:11434", lmStudioURL: "http://127.0.0.1:1234")
         let client = GrammarClient()

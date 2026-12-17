@@ -25,6 +25,8 @@ struct GrammarBarApp: App {
         MenuBarExtra("GrammarBar", systemImage: controller.isWorking ? "text.badge.ellipsis" : "textformat") {
             Button("Fix Grammar Now") { controller.fixGrammar() }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
+            if controller.isWorking { Button("Cancel Correction") { controller.cancelCorrection() } }
+            Button("Copy Last Correction") { controller.copyLastCorrection() }.disabled(controller.lastCorrection == nil)
             Divider()
             Button("Settings…") { controller.showSettings() }
             Button("Evals Dashboard…") { controller.showEvals() }

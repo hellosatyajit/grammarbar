@@ -50,6 +50,7 @@ struct SettingsView: View {
                     Text("Use any model ID available on OpenRouter.").font(.caption).foregroundStyle(.secondary)
                 } else if settings.provider == .ollama {
                     TextField("Ollama server", text: $settings.ollamaURL)
+                    Toggle("Enable thinking (slower; model must support it)", isOn: $settings.ollamaThinking)
                 } else {
                     TextField("LM Studio server", text: $settings.lmStudioURL)
                 }
